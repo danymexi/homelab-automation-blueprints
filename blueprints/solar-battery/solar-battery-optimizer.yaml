@@ -1,0 +1,149 @@
+blueprint:
+  name: Solar Battery Optimizer
+  description: >
+    Automatically manage battery charging and discharging based on solar
+    production, consumption, battery SoC, and electricity tariff.
+    Charges during solar surplus, discharges during peak hours,
+    and protects battery from deep discharge.
+  domain: automation
+  author: Daniele Messi
+  source_url: https://github.com/danymexi/homelab-automation-blueprints
+  input:
+    solar_power_sensor:
+      name: Solar Power Sensor
+      description: Sensor showing current solar production in watts
+      selector:
+        entity:
+          domain: sensor
+          device_class: power
+    battery_soc_sensor:
+      name: Battery State of Charge
+      description: Sensor showing battery SoC percentage (0-100)
+      selector:
+        entity:
+          domain: sensor
+          device_class: battery
+    battery_charge_switch:
+      name: Battery Charge Mode
+      description: Switch or select to enable battery charging
+      selector:
+        entity:
+          domain:
+            - switch
+            - select
+    battery_discharge_switch:
+      name: Battery Discharge Mode
+      description: Switch or select to enable battery discharging
+      selector:
+        entity:
+          domain:
+            - switch
+            - select
+    home_consumption_sensor:
+      name: Home Consumption Sensor
+      description: Sensor showing current home power consumption in watts
+      selector:
+        entity:
+          domain: sensor
+          device_class: power
+    min_soc:
+      name: Minimum SoC
+      description: Never discharge below this percentage
+      default: 10
+      selector:
+        number:
+          min: 5
+          max: 50
+          unit_of_measurement: "%"
+    max_soc:
+      name: Maximum SoC
+      description: Stop charging at this percentage
+      default: 95
+      selector:
+        number:
+          min: 50
+          max: 100
+          unit_of_measurement: "%"
+    surplus_threshold:
+      name: Solar Surplus Threshold (W)
+      description: Minimum solar surplus before charging battery
+      default: 200
+      selector:
+        number:
+          min: 50
+          max: 2000
+          unit_of_measurement: W
+    peak_start:
+      name: Peak Hours Start
+      description: When peak electricity tariff begins
+      default: "17:00:00"
+      selector:
+        time:
+    peak_end:
+      name: Peak Hours End
+      description: When peak electricity tariff ends
+      default: "21:00:00"
+      selector:
+        time:
+
+mode: restart
+max_exceeded: silent
+
+trigger:
+  - platform: time_pattern
+    minutes: "/5"
+
+condition: []
+
+action:
+  - variables:
+      solar: "{{ states(solar_power_sensor) | float(0) }}"
+      consumption: "{{ states(home_consumption_sensor) | float(0) }}"
+      soc: "{{ states(battery_soc_sensor) | float(0) }}"
+      surplus: "{{ solar - consumption }}"
+      is_peak: >
+        {{ now().strftime('%H:%M:%S') >= peak_start and
+           now().strftime('%H:%M:%S') < peak_end }}
+
+  - choose:
+      # Scenario 1: Solar surplus + battery not full → charge
+      - conditions:
+          - "{{ surplus > surplus_threshold }}"
+          - "{{ soc < max_soc }}"
+        sequence:
+          - service: switch.turn_on
+            target:
+              entity_id: !input battery_charge_switch
+          - service: switch.turn_off
+            target:
+              entity_id: !input battery_discharge_switch
+
+      # Scenario 2: Peak hours + battery has charge → discharge
+      - conditions:
+          - "{{ is_peak }}"
+          - "{{ soc > min_soc }}"
+          - "{{ solar < consumption }}"
+        sequence:
+          - service: switch.turn_off
+            target:
+              entity_id: !input battery_charge_switch
+          - service: switch.turn_on
+            target:
+              entity_id: !input battery_discharge_switch
+
+      # Scenario 3: Battery at minimum → stop discharge
+      - conditions:
+          - "{{ soc <= min_soc }}"
+        sequence:
+          - service: switch.turn_off
+            target:
+              entity_id: !input battery_discharge_switch
+
+    # Default: idle (no charge, no discharge)
+    default:
+      - service: switch.turn_off
+        target:
+          entity_id: !input battery_charge_switch
+      - service: switch.turn_off
+        target:
+          entity_id: !input battery_discharge_switch

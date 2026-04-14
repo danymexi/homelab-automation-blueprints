@@ -1,0 +1,193 @@
+blueprint:
+  name: Smart Climate Control
+  description: >
+    Room-by-room climate control with occupancy detection,
+    window-open auto-off, and night mode temperature reduction.
+  domain: automation
+  author: Daniele Messi
+  source_url: https://github.com/danymexi/homelab-automation-blueprints
+  input:
+    climate_entity:
+      name: Climate Entity
+      description: The thermostat or climate device to control
+      selector:
+        entity:
+          domain: climate
+    temperature_sensor:
+      name: Temperature Sensor
+      description: Room temperature sensor
+      selector:
+        entity:
+          domain: sensor
+          device_class: temperature
+    window_sensor:
+      name: Window Contact Sensor
+      description: Binary sensor for window open/closed (optional)
+      default: ""
+      selector:
+        entity:
+          domain: binary_sensor
+          device_class: window
+    occupancy_sensor:
+      name: Occupancy Sensor
+      description: Binary sensor for room occupancy (optional)
+      default: ""
+      selector:
+        entity:
+          domain: binary_sensor
+          device_class: occupancy
+    day_temperature:
+      name: Day Temperature
+      description: Target temperature during the day
+      default: 21
+      selector:
+        number:
+          min: 16
+          max: 28
+          unit_of_measurement: "C"
+    night_temperature:
+      name: Night Temperature
+      description: Target temperature at night
+      default: 18
+      selector:
+        number:
+          min: 14
+          max: 24
+          unit_of_measurement: "C"
+    away_temperature:
+      name: Away Temperature
+      description: Temperature when room is unoccupied
+      default: 17
+      selector:
+        number:
+          min: 12
+          max: 22
+          unit_of_measurement: "C"
+    night_start:
+      name: Night Mode Start
+      description: When to switch to night temperature
+      default: "22:00:00"
+      selector:
+        time:
+    night_end:
+      name: Night Mode End
+      description: When to switch back to day temperature
+      default: "06:30:00"
+      selector:
+        time:
+    window_off_delay:
+      name: Window Open Delay
+      description: Turn off heating after window is open for this many minutes
+      default: 3
+      selector:
+        number:
+          min: 1
+          max: 15
+          unit_of_measurement: min
+    unoccupied_delay:
+      name: Unoccupied Delay
+      description: Switch to away temperature after room is empty for this many minutes
+      default: 30
+      selector:
+        number:
+          min: 5
+          max: 120
+          unit_of_measurement: min
+
+mode: restart
+
+trigger:
+  - platform: time_pattern
+    minutes: "/15"
+    id: periodic
+  - platform: state
+    entity_id: !input window_sensor
+    id: window_change
+  - platform: state
+    entity_id: !input occupancy_sensor
+    id: occupancy_change
+  - platform: time
+    at: !input night_start
+    id: night_start
+  - platform: time
+    at: !input night_end
+    id: night_end
+
+action:
+  - variables:
+      is_night: >
+        {% set now_time = now().strftime('%H:%M:%S') %}
+        {% if night_start > night_end %}
+          {{ now_time >= night_start or now_time < night_end }}
+        {% else %}
+          {{ now_time >= night_start and now_time < night_end }}
+        {% endif %}
+      window_open: >
+        {% if window_sensor %}
+          {{ is_state(window_sensor, 'on') }}
+        {% else %}
+          false
+        {% endif %}
+      room_occupied: >
+        {% if occupancy_sensor %}
+          {{ is_state(occupancy_sensor, 'on') }}
+        {% else %}
+          true
+        {% endif %}
+
+  - choose:
+      # Window open → turn off
+      - conditions:
+          - "{{ window_open }}"
+        sequence:
+          - delay:
+              minutes: !input window_off_delay
+          - condition: template
+            value_template: >
+              {% if window_sensor %}
+                {{ is_state(window_sensor, 'on') }}
+              {% else %}
+                false
+              {% endif %}
+          - service: climate.turn_off
+            target:
+              entity_id: !input climate_entity
+
+      # Night mode
+      - conditions:
+          - "{{ is_night }}"
+          - "{{ not window_open }}"
+        sequence:
+          - service: climate.set_temperature
+            target:
+              entity_id: !input climate_entity
+            data:
+              temperature: !input night_temperature
+          - service: climate.turn_on
+            target:
+              entity_id: !input climate_entity
+
+      # Room unoccupied
+      - conditions:
+          - "{{ not room_occupied }}"
+          - "{{ not is_night }}"
+          - "{{ not window_open }}"
+        sequence:
+          - service: climate.set_temperature
+            target:
+              entity_id: !input climate_entity
+            data:
+              temperature: !input away_temperature
+
+    # Default: day mode, occupied
+    default:
+      - condition: template
+        value_template: "{{ not window_open }}"
+      - service: climate.set_temperature
+        target:
+          entity_id: !input climate_entity
+        data:
+          temperature: !input day_temperature
+      - service: climate.turn_on
+        target:
+          entity_id: !input climate_entity

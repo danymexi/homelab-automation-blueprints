@@ -1,0 +1,126 @@
+blueprint:
+  name: Energy Cost Tracker
+  description: >
+    Track daily and monthly energy costs with notifications.
+    Sends a daily summary and alerts when spending exceeds thresholds.
+  domain: automation
+  author: Daniele Messi
+  source_url: https://github.com/danymexi/homelab-automation-blueprints
+  input:
+    grid_import_sensor:
+      name: Grid Import Energy Sensor
+      description: Sensor showing total grid import in kWh (daily reset)
+      selector:
+        entity:
+          domain: sensor
+          device_class: energy
+    grid_export_sensor:
+      name: Grid Export Energy Sensor
+      description: Sensor showing total grid export in kWh (daily reset)
+      selector:
+        entity:
+          domain: sensor
+          device_class: energy
+    solar_production_sensor:
+      name: Solar Production Sensor
+      description: Sensor showing total solar production in kWh (daily reset)
+      selector:
+        entity:
+          domain: sensor
+          device_class: energy
+    import_price:
+      name: Import Price per kWh
+      description: Cost of electricity imported from grid
+      default: 0.25
+      selector:
+        number:
+          min: 0.01
+          max: 1.00
+          step: 0.01
+          unit_of_measurement: "EUR/kWh"
+    export_price:
+      name: Export Price per kWh
+      description: Revenue for electricity exported to grid
+      default: 0.08
+      selector:
+        number:
+          min: 0.00
+          max: 0.50
+          step: 0.01
+          unit_of_measurement: "EUR/kWh"
+    daily_budget:
+      name: Daily Budget Alert
+      description: Send alert when daily cost exceeds this amount
+      default: 5.00
+      selector:
+        number:
+          min: 1
+          max: 50
+          step: 0.50
+          unit_of_measurement: "EUR"
+    notify_service:
+      name: Notification Service
+      description: The notification service to use (e.g., notify.mobile_app_phone)
+      default: notify.persistent_notification
+      selector:
+        text:
+    summary_time:
+      name: Daily Summary Time
+      description: When to send the daily energy summary
+      default: "21:00:00"
+      selector:
+        time:
+
+mode: restart
+
+trigger:
+  - platform: time
+    at: !input summary_time
+    id: daily_summary
+  - platform: time_pattern
+    hours: "/1"
+    id: hourly_check
+
+action:
+  - variables:
+      imported: "{{ states(grid_import_sensor) | float(0) }}"
+      exported: "{{ states(grid_export_sensor) | float(0) }}"
+      solar: "{{ states(solar_production_sensor) | float(0) }}"
+      cost: "{{ (imported * import_price) | round(2) }}"
+      revenue: "{{ (exported * export_price) | round(2) }}"
+      net_cost: "{{ (cost - revenue) | round(2) }}"
+      self_consumption: >
+        {% if solar > 0 %}
+          {{ (((solar - exported) / solar) * 100) | round(0) }}%
+        {% else %}
+          N/A
+        {% endif %}
+
+  - choose:
+      # Daily summary
+      - conditions:
+          - condition: trigger
+            id: daily_summary
+        sequence:
+          - service: "{{ notify_service }}"
+            data:
+              title: "Daily Energy Report"
+              message: >
+                Solar: {{ solar | round(1) }} kWh
+                Imported: {{ imported | round(1) }} kWh
+                Exported: {{ exported | round(1) }} kWh
+                Self-consumption: {{ self_consumption }}
+                Cost: {{ cost }} EUR
+                Revenue: {{ revenue }} EUR
+                Net: {{ net_cost }} EUR
+
+      # Budget alert
+      - conditions:
+          - condition: trigger
+            id: hourly_check
+          - "{{ cost > daily_budget }}"
+        sequence:
+          - service: "{{ notify_service }}"
+            data:
+              title: "Energy Budget Alert"
+              message: "Daily energy cost ({{ cost }} EUR) exceeds budget ({{ daily_budget }} EUR)"

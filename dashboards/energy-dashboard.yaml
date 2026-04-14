@@ -1,0 +1,89 @@
+title: Energy Dashboard
+views:
+  - title: Energy Overview
+    path: energy
+    type: sections
+    sections:
+      - title: Real-Time Power
+        cards:
+          - type: gauge
+            entity: sensor.solar_power  # Replace with your sensor
+            name: Solar Production
+            min: 0
+            max: 10000
+            unit: W
+            severity:
+              green: 3000
+              yellow: 1000
+              red: 0
+
+          - type: gauge
+            entity: sensor.home_consumption  # Replace with your sensor
+            name: Home Consumption
+            min: 0
+            max: 10000
+            unit: W
+
+          - type: gauge
+            entity: sensor.battery_soc  # Replace with your sensor
+            name: Battery
+            min: 0
+            max: 100
+            unit: "%"
+            severity:
+              green: 50
+              yellow: 20
+              red: 0
+
+          - type: entity
+            entity: sensor.grid_power  # Replace with your sensor
+            name: Grid (+ import / - export)
+
+      - title: Energy Flow
+        cards:
+          - type: energy-distribution
+            # Requires HA Energy dashboard configured
+            # This card auto-populates from the Energy config
+
+          - type: history-graph
+            title: Last 24 Hours
+            hours_to_show: 24
+            entities:
+              - entity: sensor.solar_power
+                name: Solar
+              - entity: sensor.home_consumption
+                name: Consumption
+              - entity: sensor.grid_power
+                name: Grid
+
+      - title: Daily Stats
+        cards:
+          - type: statistics-graph
+            title: Solar Production (7 days)
+            entities:
+              - sensor.solar_energy_daily
+            stat_types:
+              - sum
+            period: daily
+
+          - type: statistics-graph
+            title: Grid Import (7 days)
+            entities:
+              - sensor.grid_import_daily
+            stat_types:
+              - sum
+            period: daily
+
+      - title: EV Charging
+        cards:
+          - type: entities
+            title: EV Status
+            entities:
+              - entity: binary_sensor.ev_connected  # Replace
+                name: Plugged In
+              - entity: sensor.ev_battery_soc  # Replace
+                name: Battery Level
+              - entity: switch.ev_charger  # Replace
+                name: Charger
+              - entity: sensor.ev_charger_power  # Replace
+                name: Charging Power

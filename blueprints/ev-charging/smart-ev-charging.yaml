@@ -1,0 +1,170 @@
+blueprint:
+  name: Smart EV Charging
+  description: >
+    Intelligent EV charging automation. Charges during solar surplus or
+    off-peak hours, respects departure time and minimum SoC targets.
+    Works with any charger exposed as a switch + power sensor.
+  domain: automation
+  author: Daniele Messi
+  source_url: https://github.com/danymexi/homelab-automation-blueprints
+  input:
+    ev_charger_switch:
+      name: EV Charger Switch
+      description: Switch entity to control the charger
+      selector:
+        entity:
+          domain: switch
+    ev_soc_sensor:
+      name: EV Battery SoC
+      description: Sensor showing EV battery percentage (if available)
+      default: ""
+      selector:
+        entity:
+          domain: sensor
+    solar_power_sensor:
+      name: Solar Power Sensor
+      description: Current solar production in watts
+      selector:
+        entity:
+          domain: sensor
+          device_class: power
+    home_consumption_sensor:
+      name: Home Consumption Sensor
+      description: Current home power consumption in watts
+      selector:
+        entity:
+          domain: sensor
+          device_class: power
+    ev_connected_sensor:
+      name: EV Connected Sensor
+      description: Binary sensor indicating if EV is plugged in
+      selector:
+        entity:
+          domain: binary_sensor
+    target_soc:
+      name: Target SoC
+      description: Charge to this percentage
+      default: 80
+      selector:
+        number:
+          min: 50
+          max: 100
+          unit_of_measurement: "%"
+    solar_surplus_threshold:
+      name: Solar Surplus for EV (W)
+      description: Minimum solar surplus before starting EV charge
+      default: 1400
+      selector:
+        number:
+          min: 500
+          max: 5000
+          unit_of_measurement: W
+    offpeak_start:
+      name: Off-Peak Start
+      description: When off-peak electricity tariff begins
+      default: "22:00:00"
+      selector:
+        time:
+    offpeak_end:
+      name: Off-Peak End
+      description: When off-peak electricity tariff ends
+      default: "06:00:00"
+      selector:
+        time:
+    departure_time:
+      name: Departure Time
+      description: When you need the car ready (forces charging if SoC below target)
+      default: "07:30:00"
+      selector:
+        time:
+    force_charge_hours_before:
+      name: Force Charge Hours Before Departure
+      description: Start forced charging this many hours before departure if SoC is below target
+      default: 4
+      selector:
+        number:
+          min: 1
+          max: 12
+          unit_of_measurement: hours
+
+mode: restart
+max_exceeded: silent
+
+trigger:
+  - platform: time_pattern
+    minutes: "/10"
+  - platform: state
+    entity_id: !input ev_connected_sensor
+    to: "on"
+
+condition:
+  - condition: state
+    entity_id: !input ev_connected_sensor
+    state: "on"
+
+action:
+  - variables:
+      solar: "{{ states(solar_power_sensor) | float(0) }}"
+      consumption: "{{ states(home_consumption_sensor) | float(0) }}"
+      surplus: "{{ solar - consumption }}"
+      ev_soc: >
+        {% if ev_soc_sensor %}
+          {{ states(ev_soc_sensor) | float(0) }}
+        {% else %}
+          0
+        {% endif %}
+      is_offpeak: >
+        {% set now_time = now().strftime('%H:%M:%S') %}
+        {% if offpeak_start > offpeak_end %}
+          {{ now_time >= offpeak_start or now_time < offpeak_end }}
+        {% else %}
+          {{ now_time >= offpeak_start and now_time < offpeak_end }}
+        {% endif %}
+      hours_to_departure: >
+        {% set dep = today_at(departure_time) %}
+        {% if dep < now() %}
+          {% set dep = dep + timedelta(days=1) %}
+        {% endif %}
+        {{ ((dep - now()).total_seconds() / 3600) | round(1) }}
+      needs_force_charge: >
+        {{ ev_soc < target_soc and hours_to_departure <= force_charge_hours_before }}
+      at_target: "{{ ev_soc >= target_soc and ev_soc_sensor != '' }}"
+
+  - choose:
+      # Already at target → stop
+      - conditions:
+          - "{{ at_target }}"
+        sequence:
+          - service: switch.turn_off
+            target:
+              entity_id: !input ev_charger_switch
+
+      # Force charge before departure
+      - conditions:
+          - "{{ needs_force_charge }}"
+        sequence:
+          - service: switch.turn_on
+            target:
+              entity_id: !input ev_charger_switch
+
+      # Solar surplus available → charge
+      - conditions:
+          - "{{ surplus > solar_surplus_threshold }}"
+        sequence:
+          - service: switch.turn_on
+            target:
+              entity_id: !input ev_charger_switch
+
+      # Off-peak hours → charge
+      - conditions:
+          - "{{ is_offpeak }}"
+        sequence:
+          - service: switch.turn_on
+            target:
+              entity_id: !input ev_charger_switch
+
+    # Default: don't charge (peak hours, no surplus)
+    default:
+      - service: switch.turn_off
+        target:
+          entity_id: !input ev_charger_switch
